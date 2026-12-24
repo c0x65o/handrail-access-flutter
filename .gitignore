@@ -1,0 +1,15 @@
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+!*.env.example
+.dart_tool/
+build/
+.flutter-plugins*
+.pub/
+android/.gradle/
+android/local.properties
+ios/Pods/
+ios/.symlinks/
+*.credential.json
