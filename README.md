@@ -51,3 +51,33 @@ ACCESS_TEST_FLUTTER="$(command -v flutter)" node --test test/integration.mjs
 
 The harness starts a local broker and app backend and runs Flutter tests with a
 software device. Verify biometric prompts and hardware key storage on real devices.
+
+## Opt-in strict owner protocol v3
+
+Use `OwnerPhone(alias, confirm)` only in an independently installed native app.
+Implement `confirm` with trusted local rendering of the entire supplied intent,
+including the session, payload digest and any successor policy. Require explicit
+consent. Do not pass a server description, browser callback or login result.
+Every `trustedPin` and prepared successor must come from independently verified
+local state. Keep it in durable rollback-protected storage with atomic updates.
+
+* Use `enroll()` on a new alias and physically compare both public keys.
+  Strict aliases and platform methods are separate from legacy ones. Use
+  `OwnerPhone.sealLocal`, `OwnerPhone.pin`, `pair` and `OwnerPhone.provision` to
+  check the entire independently confirmed setup and all possession proofs.
+* `OwnerPhone.review` validates the target and canonical request. `approve`
+  repeats verification and prompts for a fresh signature. `open` requires a
+  callback forwarding a fresh nonce to the target's `freshness` method,
+  a matching seal and biometric key agreement. Never send plaintext back.
+* Apply `OwnerPhone.advance(current,change)` only with a local atomic comparison
+  against current. Use `OwnerPhone.verifyUpdate` in independent update tooling.
+  The host must enforce its own trusted version floor and distribution controls.
+* Strict Android requires API 37 with hardware-enforced per-use strong biometric
+  signing and ECDH. The plugin looks up the public KeyAgreement CryptoObject API
+  at runtime to keep compileSdk 36. iOS requires Secure Enclave, current-set
+  biometrics and an appropriate Face ID usage description. No device credential
+  fallback. Deny if unsupported. Verify real hardware before enabling.
+* [Protocol and integration](https://github.com/c0x65o/handrail-access/blob/main/OWNER3.md).
+  `test/owner.json` is a public software-only fixture. The sibling SDK and
+  broker integration harness generates a fresh challenge for the phone and
+  checks its proof and ciphertext in both directions.

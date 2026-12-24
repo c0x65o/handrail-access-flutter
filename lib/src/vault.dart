@@ -7,6 +7,9 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:pointycastle/ecc/curves/secp256r1.dart';
 
+import "package:pointycastle/export.dart" as pc;
+part "owner.dart";
+
 typedef Json = Map<String, dynamic>;
 
 /// A refused or failed request. [code] is stable, for example `expired_or_used`.

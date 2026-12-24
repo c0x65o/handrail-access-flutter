@@ -9,8 +9,8 @@ public final class HandrailAccessPlugin: NSObject, FlutterPlugin {
         registrar.addMethodCallDelegate(HandrailAccessPlugin(), channel: channel)
     }
     enum Failure: Error { case denied }
-    private func key(_ alias: String, _ context: LAContext) throws -> SecKey {
-        let tag = Data(("handrail.access." + alias).utf8)
+    private func key(_ alias: String, _ context: LAContext, _ strict: Bool) throws -> SecKey {
+        let tag = Data(((strict ? "handrail.owner3." : "handrail.access.") + alias).utf8)
         let query: [CFString: Any] = [
             kSecClass: kSecClassKey, kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeyClass: kSecAttrKeyClassPrivate, kSecAttrApplicationTag: tag,
@@ -34,13 +34,20 @@ public final class HandrailAccessPlugin: NSObject, FlutterPlugin {
     }
     private func perform(_ call: FlutterMethodCall) throws -> Any {
         guard let args = call.arguments as? [String: Any], let alias = args["alias"] as? String else { throw Failure.denied }
+        let strict = call.method.hasPrefix("owner3.")
+        let method = strict ? String(call.method.dropFirst("owner3.".count)) : call.method
         let context = LAContext()
+        if strict {
+            context.touchIDAuthenticationAllowableReuseDuration = 0
+            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+                else { throw Failure.denied }
+        }
         context.localizedReason = args["reason"] as? String ?? "Enroll Handrail Access"
         context.localizedFallbackTitle = ""
         defer { context.invalidate() }
-        let signing = try key(alias + ".sign", context)
-        let agreement = try key(alias + ".agree", context)
-        if call.method == "enroll" {
+        let signing = try key(alias + ".sign", context, strict)
+        let agreement = try key(alias + ".agree", context, strict)
+        if method == "enroll" {
             guard let pub = SecKeyCopyPublicKey(signing), let enc = SecKeyCopyPublicKey(agreement),
                   let raw = SecKeyCopyExternalRepresentation(pub, nil),
                   let peer = SecKeyCopyExternalRepresentation(enc, nil) else { throw Failure.denied }
@@ -48,11 +55,11 @@ public final class HandrailAccessPlugin: NSObject, FlutterPlugin {
             return ["publicKey": FlutterStandardTypedData(bytes: spki), "agreement": FlutterStandardTypedData(bytes: peer as Data)]
         }
         guard let input = (args["input"] as? FlutterStandardTypedData)?.data else { throw Failure.denied }
-        if call.method == "sign", let proof = SecKeyCreateSignature(signing, .ecdsaSignatureMessageX962SHA256, input as CFData, nil) {
+        if method == "sign", let proof = SecKeyCreateSignature(signing, .ecdsaSignatureMessageX962SHA256, input as CFData, nil) {
             return FlutterStandardTypedData(bytes: proof as Data)
         }
         let attrs: [CFString: Any] = [kSecAttrKeyClass: kSecAttrKeyClassPublic, kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom]
-        guard call.method == "agree", let peer = SecKeyCreateWithData(input as CFData, attrs as CFDictionary, nil),
+        guard method == "agree", let peer = SecKeyCreateWithData(input as CFData, attrs as CFDictionary, nil),
               let shared = SecKeyCopyKeyExchangeResult(agreement, .ecdhKeyExchangeStandard, peer, [:] as CFDictionary, nil)
         else { throw Failure.denied }
         return FlutterStandardTypedData(bytes: shared as Data)

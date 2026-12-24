@@ -1,5 +1,8 @@
 // Runs the Dart SDK against a real broker, with this process as the app backend.
 // Set ACCESS_TEST_FLUTTER to a flutter binary (and ACCESS_TEST_PG).
+import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
+import {vector,fixture} from '../../handrail-access-node/test/support/owner.mjs';
+import {owner,possession,pin,message,hash} from '../../handrail-access-node/dist/v3/strict.js';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -44,9 +47,12 @@ test("Flutter SDK against a live broker", { skip: !flutter || !process.env.ACCES
   }).listen(0, "127.0.0.1");
   await new Promise((ok) => backend.once("listening", ok));
   t.after(() => (backend.closeAllConnections(), backend.close()));
+  const dir=mkdtempSync('/tmp/owner3-'),path=dir+'/vector.json',v=vector();
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  writeFileSync(path,JSON.stringify(v));
   const child = spawn(flutter, ["test", "--no-pub", "--reporter", "expanded"], {
     cwd: new URL("../", import.meta.url),
-    env: { ...process.env, ACCESS_TEST_BACKEND: "http://127.0.0.1:" + backend.address().port },
+    env: { ...process.env, ACCESS_TEST_OWNER:path, ACCESS_TEST_BACKEND: "http://127.0.0.1:" + backend.address().port },
   });
   const output = Promise.all([readAll(child.stdout), readAll(child.stderr)]);
   const status = await new Promise((ok) => child.once("exit", ok));
@@ -54,4 +60,11 @@ test("Flutter SDK against a live broker", { skip: !flutter || !process.env.ACCES
   console.log(log);
   assert.equal(status, 0, log);
   assert.doesNotMatch(log, /skipped/i);
+  owner(v.local,v.ticket,JSON.parse(readFileSync(path+'.approval')));
+  const out=JSON.parse(readFileSync(path+'.dart'));
+  possession(v.local,[v.local.policy.factors[2]],[out.proof]);
+  assert.deepEqual(pin(v.local.policy,out.sealed),out.pin);
+  for(const d of fixture().devices.slice(0,2)){
+    assert.equal(d.usb.open(out.pin,d.f.id,out.sealed,n=>fixture().target.sign(message('current',[hash(out.pin),n]))).toString(),'dart-only');
+  }
 });

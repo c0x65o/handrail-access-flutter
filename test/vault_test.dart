@@ -16,6 +16,11 @@ Uint8List bytes32(BigInt n) => Uint8List.fromList(List.generate(
 
 /// Software stand-in for the Secure Enclave plugin, one key pair per alias.
 class SoftPhone {
+  void seed(String alias, BigInt signing, BigInt agreement) {
+    _keys["$alias.s"] = signing;
+    _keys["$alias.a"] = agreement;
+  }
+
   final prompts = <String>[];
   final _keys = <String, BigInt>{};
   BigInt _key(String name) => _keys.putIfAbsent(
