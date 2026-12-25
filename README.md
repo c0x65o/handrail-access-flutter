@@ -17,9 +17,25 @@ dependencies:
       ref: <full-commit-sha>
 ```
 
-## v2 ceremonies
+## Device requirements in 2.0.2
 
-Requires iOS 14+ with Secure Enclave and `NSFaceIDUsageDescription`, or Android 12+ with strong biometrics and hardware-backed keys.
+Android apps can install and register the plugin with **minSdk 24**.
+Hardware operations require **Android 12 (API 31) or later**, strong biometrics
+and hardware-backed keys. On API 24–30, `await HandrailAccess.supported()`
+returns false. Direct hardware calls fail with `AccessException` code
+`unsupported_android`. Keep the rest of the app available and disable hardware
+actions on those devices. A true probe on Android confirms the OS gate only.
+Strict owner v3 still requires API 37 and the additional checks below.
+
+iOS requires iOS 14+, Secure Enclave, a device passcode, enrolled biometrics
+and `NSFaceIDUsageDescription` in Info.plist. The same probe checks biometric
+availability without creating keys. All operations check availability with
+biometric reuse disabled. New keys use `WhenPasscodeSetThisDeviceOnly`.
+Removing the passcode invalidates those keys. Existing keys keep their original
+accessibility policy. Arrange another recovery factor before replacing keys or
+removing a passcode. A passcode cannot substitute for biometric approval.
+
+## v2 ceremonies
 
 ```dart
 import 'package:handrail_access/handrail_access.dart';

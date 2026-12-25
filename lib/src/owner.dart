@@ -143,14 +143,13 @@ Future<Uint8List> _decrypt3(SecretKey key, List<int> aad, String box) async =>
 /// Independently installed phone only. All local pins must come from trusted
 /// rollback-protected storage. Display the complete text and require consent.
 class OwnerPhone {
-  static const _channel = MethodChannel('handrail_access');
   final String alias;
   final Future<bool> Function(String signedIntent) confirm;
   const OwnerPhone(this.alias, this.confirm);
   Map<String, dynamic> get _args => {'alias': alias};
   Future<Json> enroll() async {
     _name3(alias);
-    final result = (await _channel.invokeMapMethod<String, Uint8List>(
+    final result = (await hardwareChannel.invokeMapMethod<String, Uint8List>(
         'owner3.enroll', _args))!;
     final spki = result['publicKey']!;
     _check3(spki.length == 91);
@@ -169,7 +168,7 @@ class OwnerPhone {
 
   Future<Uint8List> _hardware(
           String method, Uint8List input, String reason) async =>
-      (await _channel.invokeMethod<Uint8List>(
+      (await hardwareChannel.invokeMethod<Uint8List>(
           'owner3.$method', {..._args, 'input': input, 'reason': reason}))!;
   Future<Json> _own(Json local) async {
     final p = _pin3(local), f = await enroll();

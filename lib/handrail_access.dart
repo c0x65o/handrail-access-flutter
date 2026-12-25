@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:cryptography/cryptography.dart';
 
-export 'src/vault.dart' hide canonicalJson, Json;
+import 'src/vault.dart' show AccessException, hardwareChannel;
+
+export 'src/vault.dart' hide canonicalJson, Json, hardwareChannel;
 
 String _encode(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 Uint8List _decode(String data) => base64Url.decode(base64Url.normalize(data));
@@ -15,14 +17,24 @@ Future<Uint8List> _hash(Object data) async => Uint8List.fromList(
 /// Each alias identifies two persistent, device-bound P-256 keys.
 /// Choose a fresh alias after losing or invalidating a biometric credential.
 class HandrailAccess {
-  static const _channel = MethodChannel('handrail_access');
   static const _host = 'handrail-access-access.handrail.prod.handrail-daas.com';
   final String project;
   final String alias;
   const HandrailAccess(this.project, this.alias);
 
+  /// Checks the Android 12 runtime gate or iOS biometric availability.
+  /// This does not enroll a key or certify owner-v3 hardware support.
+  static Future<bool> supported() async {
+    try {
+      return await hardwareChannel.invokeMethod<bool>('supported') ?? false;
+    } on AccessException catch (error) {
+      if (error.code == 'unsupported_android') return false;
+      rethrow;
+    }
+  }
+
   Future<Map<String, String>> enroll() async {
-    final result = (await _channel
+    final result = (await hardwareChannel
         .invokeMapMethod<String, Uint8List>('enroll', {'alias': alias}))!;
     final signing = _encode(result['publicKey']!);
     final agreement = _encode(result['agreement']!);
@@ -35,7 +47,7 @@ class HandrailAccess {
 
   Future<Uint8List> _hardware(
           String method, Uint8List input, String reason) async =>
-      (await _channel.invokeMethod<Uint8List>(
+      (await hardwareChannel.invokeMethod<Uint8List>(
           method, {'alias': alias, 'input': input, 'reason': reason}))!;
 
   /// Return this proof to the trusted master workstation over the pairing channel.

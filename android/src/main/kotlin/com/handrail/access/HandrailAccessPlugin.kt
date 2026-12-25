@@ -1,6 +1,8 @@
 package com.handrail.access
 
+import android.annotation.TargetApi
 import android.app.Activity
+import android.os.Build
 import android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
@@ -20,7 +22,6 @@ import javax.crypto.KeyAgreement
 class HandrailAccessPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
     private var activity: Activity? = null
-    private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel = MethodChannel(binding.binaryMessenger, "handrail_access")
@@ -33,6 +34,24 @@ class HandrailAccessPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodC
     override fun onDetachedFromActivity() { activity = null }
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            result.error("unsupported_android", "Handrail Access requires Android 12 or later.", null)
+            return
+        }
+        if (call.method == "supported") {
+            result.success(true)
+            return
+        }
+        Hardware.handle(activity, call, result)
+    }
+}
+
+// Registration and the OS probe must never load biometric callbacks on pre-S devices.
+@TargetApi(Build.VERSION_CODES.S)
+private object Hardware {
+    private val store by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
 
     private fun key(alias: String, signing: Boolean, strict: Boolean): KeyPair {
         val name = if (strict) "handrail.owner3.$alias.$signing" else "handrail.access.$alias.$signing"
@@ -58,13 +77,13 @@ class HandrailAccessPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodC
         return KeyPair(store.getCertificate(name).publicKey, secret)
     }
 
-    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+    fun handle(activity: Activity?, call: MethodCall, result: MethodChannel.Result) {
         fun fail() = result.error("denied", "Hardware approval failed", null)
         try {
             val alias = requireNotNull(call.argument<String>("alias"))
             val strict = call.method.startsWith("owner3.")
             val method = call.method.removePrefix("owner3.")
-            if (strict) require(android.os.Build.VERSION.SDK_INT >= 37)
+            if (strict) require(Build.VERSION.SDK_INT >= 37)
             val signer = key(alias, true, strict)
             val agreement = key(alias, false, strict)
             if (method == "enroll") {
@@ -90,7 +109,7 @@ class HandrailAccessPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodC
                             require(input.size == 65 && input[0].toInt() == 4)
                             val prefix = agreement.public.encoded.dropLast(65).toByteArray()
                             val peer = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(prefix + input))
-                            val session = if (strict && android.os.Build.VERSION.SDK_INT >= 37) {
+                            val session = if (strict && Build.VERSION.SDK_INT >= 37) {
                                 BiometricPrompt.CryptoObject::class.java.getMethod("getKeyAgreement").invoke(requireNotNull(auth.cryptoObject)) as KeyAgreement
                             } else {
                                 require(!strict)
@@ -108,7 +127,7 @@ class HandrailAccessPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodC
                     signature.initSign(signer.private)
                     prompt.authenticate(BiometricPrompt.CryptoObject(signature), CancellationSignal(), host.mainExecutor, callback)
                 }
-                "agree" -> if (strict && android.os.Build.VERSION.SDK_INT >= 37) {
+                "agree" -> if (strict && Build.VERSION.SDK_INT >= 37) {
                     val session = KeyAgreement.getInstance("ECDH", "AndroidKeyStore")
                     session.init(agreement.private)
                     // Public API 37, looked up dynamically to retain compileSdk 36 for legacy hosts.

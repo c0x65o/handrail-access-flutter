@@ -21,6 +21,23 @@ class AccessException implements Exception {
   String toString() => 'Handrail Access: $code';
 }
 
+// All native calls, including invokeMapMethod, pass through invokeMethod.
+const MethodChannel hardwareChannel = _HardwareChannel();
+
+class _HardwareChannel extends MethodChannel {
+  const _HardwareChannel() : super('handrail_access');
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    try {
+      return await super.invokeMethod<T>(method, arguments);
+    } on PlatformException catch (error) {
+      if (error.code != 'unsupported_android') rethrow;
+      throw const AccessException(501, 'unsupported_android');
+    }
+  }
+}
+
 /// How sensitive an item is. The value is bound into its ciphertext.
 enum Sensitivity { protected, critical }
 
@@ -138,7 +155,6 @@ typedef ConfirmDevice = FutureOr<bool> Function(
 /// [alias] names two device-bound P-256 keys protected by Face ID and the
 /// Secure Enclave, or by Class 3 biometrics on Android. Each operation prompts.
 class AccessVault {
-  static const _channel = MethodChannel('handrail_access');
   final String alias;
 
   /// Shown to the owner while pairing.
@@ -154,7 +170,7 @@ class AccessVault {
 
   // --- Device identity and pairing ---------------------------------------
   Future<AccessDevice> device() async {
-    final keys = (await _channel
+    final keys = (await hardwareChannel
         .invokeMapMethod<String, Uint8List>('enroll', {'alias': alias}))!;
     final record = <String, dynamic>{
       'kind': 'mobile_ecdh',
@@ -408,7 +424,7 @@ class AccessVault {
 
   Future<Uint8List> _hardware(
           String method, Uint8List input, String reason) async =>
-      (await _channel.invokeMethod<Uint8List>(
+      (await hardwareChannel.invokeMethod<Uint8List>(
           method, {'alias': alias, 'input': input, 'reason': reason}))!;
 
   Future<Json> _finish(

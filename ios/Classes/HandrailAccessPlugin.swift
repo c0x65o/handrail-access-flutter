@@ -1,3 +1,4 @@
+import Foundation
 import Flutter
 import LocalAuthentication
 import Security
@@ -21,7 +22,7 @@ public final class HandrailAccessPlugin: NSObject, FlutterPlugin {
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess { return item as! SecKey }
         guard status == errSecItemNotFound,
-              let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+              let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
                                                         [.privateKeyUsage, .biometryCurrentSet], nil)
         else { throw Failure.denied }
         let attrs: [CFString: Any] = [
@@ -33,18 +34,17 @@ public final class HandrailAccessPlugin: NSObject, FlutterPlugin {
         return created
     }
     private func perform(_ call: FlutterMethodCall) throws -> Any {
+        let context = LAContext()
+        defer { context.invalidate() }
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        if call.method == "supported" { return available }
+        guard available else { throw Failure.denied }
         guard let args = call.arguments as? [String: Any], let alias = args["alias"] as? String else { throw Failure.denied }
         let strict = call.method.hasPrefix("owner3.")
         let method = strict ? String(call.method.dropFirst("owner3.".count)) : call.method
-        let context = LAContext()
-        if strict {
-            context.touchIDAuthenticationAllowableReuseDuration = 0
-            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-                else { throw Failure.denied }
-        }
         context.localizedReason = args["reason"] as? String ?? "Enroll Handrail Access"
         context.localizedFallbackTitle = ""
-        defer { context.invalidate() }
         let signing = try key(alias + ".sign", context, strict)
         let agreement = try key(alias + ".agree", context, strict)
         if method == "enroll" {
