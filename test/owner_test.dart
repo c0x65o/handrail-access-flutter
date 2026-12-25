@@ -10,6 +10,9 @@ import 'vault_test.dart' show SoftPhone, integer;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final path = Platform.environment['ACCESS_TEST_OWNER'];
+  if (path != null) {
+    HttpOverrides.global = null;
+  }
   final vector = jsonDecode(File(path ?? 'test/owner.json').readAsStringSync());
   final local = vector['local'],
       s = vector['sealed'],
@@ -78,6 +81,80 @@ void main() {
     await expectLater(
         OwnerPhone.verifyUpdate(local, 'phone', 2, bytes, vector['release']),
         throwsA(anything));
+  });
+  test('vault setup, entry edits, rekey and stale proof rejection', () async {
+    final p = local['policy'], fs = p['factors'];
+    final vault = await OwnerVault.setup(p['scope'], [fs.first, fs.last]);
+    expect(vault.ids, isEmpty);
+    final paired = await phone.pair(vault.head);
+    expect(paired['id'], fs.last['id']);
+    await expectLater(
+        OwnerVault.setup(p['scope'], [fs[0], fs[1]]), throwsA(anything));
+    final create =
+        await vault.edit('create', 'asset1', value: Uint8List.fromList([42]));
+    final saved = await OwnerVault.load(create.next.head, create.next.sealed);
+    final box = create.upload['items'].single;
+    final h = await OwnerPhone.pin({
+      ...saved.head['policy'],
+      'operations': ['vault.entry', 'id.asset1']
+    }, box);
+    expect(await saved.open(phone, 'asset1', box, fresh(h)), [42]);
+    await expectLater(
+        saved.open(phone, 'asset1', box, fresh(vault.head)), throwsA(anything));
+    await expectLater(
+        saved.edit('create', 'asset1', value: Uint8List(1)), throwsA(anything));
+    final updated =
+        await saved.edit('update', 'asset1', value: Uint8List.fromList([43]));
+    expect(updated.next.ids, ['asset1']);
+    final rotated =
+        await saved.rekey(fs, (id) => saved.open(phone, id, box, fresh(h)));
+    expect(rotated.next.ids, ['asset1']);
+    expect(rotated.upload['items'].single['wraps'].length, 3);
+    expect((await saved.edit('remove', 'asset1')).next.ids, isEmpty);
+    if (path != null) {
+      final fromNode = jsonDecode(File('$path.vault').readAsStringSync());
+      final first = await OwnerVault.load(fromNode['head'], fromNode['sealed']);
+      final proof = await phone.pair(first.head);
+      final second = await OwnerVault.load(
+          fromNode['draft']['head'], fromNode['draft']['sealed']);
+      expect(
+          await second.open(phone, 'node', fromNode['draft']['items'].single,
+              fresh(fromNode['entry'])),
+          [19]);
+      final draft =
+          await first.edit('create', 'dart', value: Uint8List.fromList([27]));
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<Map<String, dynamic>> send(
+          String call, Map<String, dynamic> body) async {
+        final req = await client
+            .postUrl(Uri.parse(Platform.environment['ACCESS_TEST_BACKEND']!));
+        req.write(jsonEncode({'call': call, ...body}));
+        final res = await req.close();
+        final text = await utf8.decoder.bind(res).join();
+        expect(res.statusCode, 200, reason: text);
+        return jsonDecode(text);
+      }
+
+      final begin =
+          await send('strictBegin', {'proof': proof, 'draft': draft.upload});
+      await OwnerPhone.provision(
+          fromNode['fingerprint'], first.head, first.sealed, begin['proofs']);
+      final approval = await draft.approve(phone, begin['ticket']);
+      final commit = await send('strictCommit', {'approval': approval});
+      final committed = await draft.committed(commit['change']);
+      expect(
+          await committed.open(
+              phone,
+              'dart',
+              commit['box'],
+              (nonce) async =>
+                  (await send('strictFresh', {'nonce': nonce}))['signature']
+                      as String),
+          [27]);
+      File('$path.return').writeAsStringSync(
+          jsonEncode({'proof': proof, 'draft': draft.upload}));
+    }
   });
   test('Node canonical intent and sealed value open on the phone', () async {
     expect(canonicalJson([ticket['request']]), vector['review']);

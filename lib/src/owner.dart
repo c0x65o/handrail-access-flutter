@@ -82,7 +82,7 @@ void _policy3(Json p) {
   _positive(p['credentialVersion']);
   _positive(p['maxSeconds'], 300);
   if (_positive(p['revision']) == 1) {
-    _check3(p['previous'] == 'genesis' && fs.length == 3);
+    _check3(p['previous'] == 'genesis' && fs.length >= 2);
   } else {
     _binary3(p['previous'], 32);
   }
@@ -107,7 +107,10 @@ void _policy3(Json p) {
       fidos++;
     }
   }
-  _check3(fs.isNotEmpty && phones <= 1 && fidos <= 2);
+  _check3(fs.isNotEmpty &&
+      phones <= 1 &&
+      fidos <= 2 &&
+      (p['revision'] != 1 || phones == 1));
 }
 
 Json _pin3(Json local) {
@@ -402,7 +405,13 @@ class OwnerPhone {
   static Future<Json> pin(Json trustedPolicy, Json sealed) async {
     final p = _snapshot(trustedPolicy), s = _snapshot(sealed);
     _policy3(p);
-    _fields(s, 'policyHash wraps box');
+    if (s.containsKey('catalog')) {
+      _fields(s, 'policyHash wraps box catalog');
+      _check3(canonicalJson(p['operations']) == '["vault.manage"]');
+      OwnerVault.checkCatalog(p, s['catalog']);
+    } else {
+      _fields(s, 'policyHash wraps box');
+    }
     final wraps = s['wraps'] as List, fs = p['factors'] as List;
     _check3(s['policyHash'] == await _digest(p) &&
         wraps.length == fs.length &&

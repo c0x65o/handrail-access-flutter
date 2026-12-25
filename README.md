@@ -17,7 +17,7 @@ dependencies:
       ref: <full-commit-sha>
 ```
 
-## Device requirements in 2.0.2
+## Device requirements
 
 Android apps can install and register the plugin with **minSdk 24**.
 Hardware operations require **Android 12 (API 31) or later**, strong biometrics
@@ -97,3 +97,23 @@ local state. Keep it in durable rollback-protected storage with atomic updates.
   `test/owner.json` is a public software-only fixture. The sibling SDK and
   broker integration harness generates a fresh challenge for the phone and
   checks its proof and ciphertext in both directions.
+
+### Hardware vault with SDK 2.1.0
+
+Pair one biometric phone and one or two FIDO keys. For a new vault, call
+`OwnerVault.setup(scope, factors)` on one trusted client. Compare the fingerprint
+physically, collect all pair proofs, verify `OwnerPhone.provision` and confirm
+installation with the independent target. For an existing vault use
+`OwnerVault.load(trustedHead, sealed)` with the locally confirmed head.
+
+Use `vault.edit('create', id, value: bytes)`, `update` or `remove`. Send
+only the draft's `upload` to the target, review the ticket through
+`draft.approve(phone, ticket)`, then verify `draft.committed(change)`
+and atomically replace the previous local head. A push can identify a
+request. It cannot install a head or authorize any operation.
+
+Use `vault.open(phone, id, box, freshness)`. Forward each fresh nonce to
+the independent target's `itemFreshness(sealed, id, nonce)`. Keep all plaintext
+on the device. Use opaque item IDs. For roster changes call `vault.rekey`
+with the complete new roster and a local open callback returning temporary
+buffers. Verify all new pair proofs. Losing every factor is unrecoverable.
