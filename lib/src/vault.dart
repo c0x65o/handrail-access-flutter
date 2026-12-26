@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
@@ -10,6 +11,7 @@ import 'package:pointycastle/ecc/curves/secp256r1.dart';
 import "package:pointycastle/export.dart" as pc;
 part "owner.dart";
 part "owner_vault.dart";
+part "offline.dart";
 
 typedef Json = Map<String, dynamic>;
 

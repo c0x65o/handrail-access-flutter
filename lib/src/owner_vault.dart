@@ -26,7 +26,13 @@ class OwnerVault {
     }
     var last = '';
     for (final row in rows) {
-      _fields(row, 'id revision previous sealHash');
+      final dual = p.containsKey('offline');
+      _fields(
+          row,
+          dual
+              ? 'id revision previous sealHash offlineHash'
+              : 'id revision previous sealHash');
+      if (dual) _binary3(row['offlineHash'], 32);
       _name3(row['id']);
       _name3('id.${row['id']}');
       _binary3(row['sealHash'], 32);
@@ -43,6 +49,15 @@ class OwnerVault {
         canonicalJson(h) ==
             canonicalJson(await OwnerPhone.pin(h['policy'], s)));
     return OwnerVault._(h, s);
+  }
+
+  static Future<OwnerVault> loadDual(
+      Json trustedHead, Json data, Json expected) async {
+    final checkpoint = canonicalJson(expected);
+    final vault = await load(trustedHead, data);
+    _check3(
+        canonicalJson(await OfflineRecovery.anchor(vault._head)) == checkpoint);
+    return vault;
   }
 
   static Future<OwnerVault> _make(Json policy, Json catalog) async {
@@ -63,6 +78,76 @@ class OwnerVault {
         'operations': ['vault.manage']
       }),
       {'action': 'setup', 'item': 'all', 'entries': []});
+
+  static Future<OwnerVault> setupDual(Json scope, Json phone, Json fido,
+      Json recipient, String trustedHash) async {
+    final p = _snapshot({
+      'v': 3,
+      'scope': scope,
+      'factors': [phone, fido],
+      'offline': recipient,
+      'revision': 1,
+      'previous': 'genesis',
+      'credentialVersion': 1,
+      'operations': ['vault.manage'],
+      'maxSeconds': 60
+    });
+    _check3(await _digest(p['offline']) == trustedHash);
+    return _make(p, {'action': 'setup', 'item': 'all', 'entries': []});
+  }
+
+  Json actionIntent(String id, String operation, String payloadHash,
+      String requester, String sessionKey, int seconds) {
+    _check3(_head['policy'].containsKey('offline') &&
+        _vaultActions.contains(operation) &&
+        operation != 'vault.suspend');
+    final row = (_sealed['catalog']['entries'] as List)
+        .singleWhere((x) => x['id'] == id);
+    return {
+      'item': id,
+      'version': row['revision'],
+      'operation': operation,
+      'payloadHash': payloadHash,
+      'requester': requester,
+      'sessionKey': sessionKey,
+      'seconds': seconds
+    };
+  }
+
+  Future<Json> suspendIntent(
+      String lost, String requester, String sessionKey) async {
+    final p = _head['policy'];
+    _check3(p.containsKey('offline') &&
+        (p['factors'] as List).any((f) => f['id'] == lost));
+    return {
+      'item': 'all',
+      'version': p['revision'],
+      'operation': 'vault.suspend',
+      'payloadHash': await _digest(['suspend', lost]),
+      'requester': requester,
+      'sessionKey': sessionKey,
+      'seconds': 60
+    };
+  }
+
+  Future<Json> approveAction(
+      OwnerPhone phone, Json ticket, Json expected) async {
+    final t = _snapshot(ticket), i = t['request']['intent'];
+    _check3(_head['policy'].containsKey('offline') &&
+        t['request']['mode'] == 'execute' &&
+        canonicalJson(expected) == canonicalJson(i));
+    if (i['operation'] != 'vault.suspend') {
+      _check3(canonicalJson(i) ==
+          canonicalJson(actionIntent(
+              i['item'],
+              i['operation'],
+              i['payloadHash'],
+              i['requester'],
+              i['sessionKey'],
+              i['seconds'])));
+    }
+    return phone.approve(head, t);
+  }
 
   Json _itemPolicy(Json p, Json row) => {
         ...p,
@@ -98,12 +183,25 @@ class OwnerVault {
       _prepare('rekey', 'all', _snapshot({'factors': factors})['factors'], null,
           openEntry);
 
-  Future<OwnerVaultDraft> _prepare(
-      String action,
-      String id,
-      List? factors,
-      Uint8List? value,
-      Future<Uint8List> Function(String id)? openEntry) async {
+  Future<OwnerVaultDraft> rekeyDual(
+      Json phone,
+      Json fido,
+      Json recipient,
+      String trustedHash,
+      Future<Uint8List> Function(String id) openEntry) async {
+    final p = _snapshot({
+      'factors': [phone, fido],
+      'offline': recipient
+    });
+    _check3(_head['policy'].containsKey('offline') &&
+        trustedHash == await _digest(p['offline']));
+    return _prepare(
+        'rekey', 'all', p['factors'], null, openEntry, p['offline']);
+  }
+
+  Future<OwnerVaultDraft> _prepare(String action, String id, List? factors,
+      Uint8List? value, Future<Uint8List> Function(String id)? openEntry,
+      [Json? recipient]) async {
     final old = head['policy'],
         rev = old['revision'] + 1,
         previous = await _digest(_head);
@@ -112,10 +210,13 @@ class OwnerVault {
       'revision': rev,
       'credentialVersion': rev,
       'previous': previous,
+      if (recipient != null) 'offline': recipient,
       'factors': factors ?? old['factors']
     };
     _policy3(p);
-    final rows = <Json>[], items = <Json>[];
+    if (action == 'rekey')
+      _check3(old.containsKey('offline') == (recipient != null));
+    final rows = <Json>[], items = <Json>[], blocks = <Json>[];
     Future<void> add(String key, Uint8List bytes) async {
       final row = <String, dynamic>{
         'id': key,
@@ -124,6 +225,11 @@ class OwnerVault {
       };
       final box = await OwnerPhone.sealLocal(_itemPolicy(p, row), bytes);
       row['sealHash'] = await _digest(box);
+      if (p.containsKey('offline')) {
+        final b = await OfflineRecovery._seal(p, key, bytes);
+        row['offlineHash'] = await _digest(b);
+        blocks.add(b);
+      }
       rows.add(row);
       items.add(box);
     }
@@ -140,22 +246,31 @@ class OwnerVault {
         rows.add(row);
       }
     }
-    if (value != null) await add(id, value);
+    if (value != null) {
+      final owned = Uint8List.fromList(value);
+      try {
+        await add(id, owned);
+      } finally {
+        _wipe(owned);
+      }
+    }
     rows.sort((a, b) => (a['id'] as String).compareTo(b['id']));
     final next =
         await _make(p, {'action': action, 'item': id, 'entries': rows});
     await OwnerPhone._successor(_head, next._head);
-    return OwnerVaultDraft._(this, next, items);
+    return OwnerVaultDraft._(this, next, items, blocks);
   }
 }
 
 class OwnerVaultDraft {
   final OwnerVault _current, next;
-  final List<Json> _items;
-  OwnerVaultDraft._(this._current, this.next, this._items);
+  final List<Json> _items, _blocks;
+  OwnerVaultDraft._(this._current, this.next, this._items, this._blocks);
   Json get upload => {
         'head': next.head,
         'sealed': next.sealed,
+        if (next._head['policy'].containsKey('offline'))
+          'blocks': _blocks.map(_snapshot).toList(),
         'items': _items.map(_snapshot).toList()
       };
   Future<Json> approve(OwnerPhone phone, Json ticket) async {
@@ -171,5 +286,35 @@ class OwnerVaultDraft {
     _check3(canonicalJson(await OwnerPhone.advance(_current.head, change)) ==
         canonicalJson(next.head));
     return next;
+  }
+}
+
+/// A single local requester, separate from hardware approval. Never serialize.
+class OwnerSession {
+  BigInt? _key = OwnerPhone._scalar3();
+  late final String publicKey = _encode((_curve.G * _key!)!.getEncoded(false));
+
+  Future<String> proof(Json local, Json ticket, Json expected,
+      {Json? preparedNext}) async {
+    final t = _snapshot(ticket), r = t['request'];
+    _check3(_key != null &&
+        r['intent']['sessionKey'] == publicKey &&
+        canonicalJson(r['intent']) == canonicalJson(expected));
+    await OwnerPhone.review(local, t, preparedNext: preparedNext);
+    final key = _key!;
+    _key = null;
+    final signer =
+        pc.ECDSASigner(pc.SHA256Digest(), pc.HMac(pc.SHA256Digest(), 64))
+          ..init(true, pc.PrivateKeyParameter(pc.ECPrivateKey(key, _curve)));
+    final signature =
+        signer.generateSignature(_msg3('session', r)) as pc.ECSignature;
+    List<int> der(BigInt x) {
+      final data = _bytes32(x).skipWhile((b) => b == 0).toList();
+      if (data.first >= 128) data.insert(0, 0);
+      return [2, data.length, ...data];
+    }
+
+    final body = [...der(signature.r), ...der(signature.s)];
+    return _encode([48, body.length, ...body]);
   }
 }

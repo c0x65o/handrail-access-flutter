@@ -4,6 +4,29 @@ Flutter plugin for the [Handrail Access broker](https://github.com/c0x65o/handra
 The app backend uses the [Node SDK](https://github.com/c0x65o/handrail-access-node)
 to issue ceremonies. Keep consumer credentials on that backend.
 
+## Strict owner v3 with offline recovery
+
+For a new `dual.1` vault choose the biometric phone by default or the single
+paired UV/PRF USB key online. Offline recovery requires both the same USB
+credential and a unique recovery password of at least 16 characters. There
+is no master, grant, ordinary browser path or automatic legacy fallback.
+
+Use `OwnerPhone` on mobile. On a trusted workstation use `OwnerFido`
+and `InstalledUsb(absolutePython, absoluteOwnerPy, localPin).call` with
+the reviewed Node SDK helper bundled in the installed app. Use
+`OfflineRecovery.enroll`, `OwnerVault.setupDual` and physically confirm
+the complete pin. Load with `OwnerVault.loadDual`. A draft from `edit` or
+`rekeyDual` includes encrypted offline blocks. Only send `draft.upload`,
+public proofs and signed requests. Use `OwnerSession` for requester proof.
+`OfflineRecovery.exportOffline` fetches encrypted blocks.
+`OfflineRecovery.inspect` and `OfflineRecovery.read` require a separately
+trusted checkpoint. See `test/integration.mjs` and `test/owner_test.dart`
+for a complete synthetic phone and USB exchange.
+
+Follow the [portable contract](https://github.com/c0x65o/handrail-access/blob/main/DUAL.md)
+for independent pins, trusted installation, lifecycle and old-copy limits.
+The other profiles below remain separate for existing accounts.
+
 ## Install
 
 Use the repository root. Replace the placeholder with a reviewed 40-character

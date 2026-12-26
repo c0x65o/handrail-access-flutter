@@ -156,6 +156,203 @@ void main() {
           jsonEncode({'proof': proof, 'draft': draft.upload}));
     }
   });
+  // Dual profile integration vectors.
+  test('explicit offline profile rejects legacy pins and password-only setup',
+      () async {
+    await expectLater(OfflineRecovery.anchor(local), throwsA(anything));
+    final p = local['policy'];
+    await expectLater(
+        OfflineRecovery.enroll(
+            p['scope'],
+            p['factors'][2],
+            OfflineRecovery.generatePassword(),
+            (_) => throw StateError('phone'),
+            (_) async => true),
+        throwsA(anything));
+    await expectLater(
+        OfflineRecovery.enroll(p['scope'], p['factors'][0], 'short',
+            (_) => throw StateError('missing'), (_) async => true),
+        throwsA(anything));
+  });
+  if (path != null)
+    test(
+        'dual Node USB write -> offline Dart read, phone edit/read -> worker export',
+        () async {
+      const password = 'fixture-only-password';
+      final data = jsonDecode(File('$path.dual').readAsStringSync());
+      final s = data['current'], file = data['file'];
+      final vault = await OwnerVault.load(s['head'], s['sealed']);
+      final checkpoint = await OfflineRecovery.anchor(vault.head);
+      expect(
+          (await OwnerVault.loadDual(s['head'], s['sealed'], checkpoint)).ids,
+          ['node']);
+      await expectLater(
+          OwnerVault.loadDual(
+              s['head'], s['sealed'], {...checkpoint, 'revision': 1}),
+          throwsA(anything));
+      mock.seed(
+          'usb',
+          integer(base64Url.decode(base64Url.normalize(data['signing']))),
+          BigInt.one);
+      String b64(List<int> b) => base64Url.encode(b).replaceAll('=', '');
+      Future<List<int>> sha(List<int> b) async =>
+          (await Sha256().hash(b)).bytes;
+      Future<Map<String, dynamic>> usb(Map<String, dynamic> req) async {
+        const rp = 'owner.access.invalid';
+        if (req['action'] == 'create')
+          return {
+            'id': file['recipient']['id'],
+            'sign': file['recipient']['sign']
+          };
+        final derive = ['offline', 'derive'].contains(req['action']);
+        final auth = [
+          ...await sha(utf8.encode(rp)),
+          derive ? 133 : 5,
+          0,
+          0,
+          0,
+          0,
+          if (derive) ...[0xa1, 0x6b, ...utf8.encode('hmac-secret'), 0x41, 1]
+        ];
+        final client = utf8.encode(jsonEncode({
+          'type': 'webauthn.get',
+          'challenge': req['challenge'],
+          'origin': 'https://$rp',
+          'crossOrigin': false
+        }));
+        final sig = await mock.call(MethodCall('sign', {
+          'alias': 'usb',
+          'reason': 'test',
+          'input': Uint8List.fromList([...auth, ...await sha(client)])
+        })) as Uint8List;
+        return {
+          'id': req['id'],
+          'kind': 'fido',
+          'signature': b64(sig),
+          'client': b64(client),
+          'auth': b64(auth),
+          if (derive)
+            'secret': data[req['action'] == 'offline' ? 'secret' : 'online']
+        };
+      }
+
+      Future<bool> yes(String _) async => true;
+      expect(
+          await OfflineRecovery.read(
+              file, checkpoint, 'node', password, usb, yes),
+          [19]);
+      await expectLater(
+          OfflineRecovery.read(
+              file, checkpoint, 'node', 'wrong-long-password', usb, yes),
+          throwsA(anything));
+      await expectLater(
+          OfflineRecovery.read(file, checkpoint, 'node', password,
+              (_) => throw StateError('missing'), yes),
+          throwsA(anything));
+      await expectLater(
+          OfflineRecovery.inspect({...file, 'wraps': []}, checkpoint),
+          throwsA(anything));
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<Map<String, dynamic>> send(
+          String call, Map<String, dynamic> body) async {
+        final req = await client
+            .postUrl(Uri.parse(Platform.environment['ACCESS_TEST_BACKEND']!));
+        req.write(jsonEncode({'call': call, ...body}));
+        final res = await req.close();
+        final text = await utf8.decoder.bind(res).join();
+        expect(res.statusCode, 200, reason: text);
+        return jsonDecode(text);
+      }
+
+      final draft =
+          await vault.edit('create', 'dart', value: Uint8List.fromList([31]));
+      final writer = OwnerSession();
+      final t = await send(
+          'dualBegin', {'draft': draft.upload, 'point': writer.publicKey});
+      final expected = {
+        'operation': 'rotate',
+        'payloadHash': await OfflineRecovery.fingerprint(draft.next.head),
+        'sessionKey': writer.publicKey,
+        'requester': 'owner',
+        'seconds': 60
+      };
+      final result = await send('dualCommit', {
+        'approval': await draft.approve(phone, t),
+        'proof': await writer.proof(vault.head, t, expected,
+            preparedNext: draft.next.head)
+      });
+      final current = await draft.committed(result['change']);
+      final now = await OfflineRecovery.anchor(current.head);
+      final key = await OwnerFido.create(usb, yes);
+      expect(await key.enroll(), current.head['policy']['factors'][1]);
+      expect((await key.pair(current.head))['kind'], 'fido');
+      for (final factor in [phone, key]) {
+        expect(
+            await current.open(factor, 'dart', result['box'], (nonce) async {
+              final reader = OwnerSession();
+              final request = await send(
+                  'dualRead', {'nonce': nonce, 'point': reader.publicKey});
+              final intent = current.actionIntent(
+                  'dart',
+                  'vault.read',
+                  await OfflineRecovery.readDigest(nonce),
+                  'owner',
+                  reader.publicKey,
+                  60);
+              await expectLater(
+                  current.approveAction(
+                      factor, request, {...intent, 'requester': 'other'}),
+                  throwsA(anything));
+              return (await send('dualProof', {
+                'approval':
+                    await current.approveAction(factor, request, intent),
+                'proof': await reader.proof(current.head, request, intent)
+              }))['signature'];
+            }),
+            [31]);
+      }
+      await expectLater(OfflineRecovery.inspect(file, now), throwsA(anything));
+      Future<Map<String, dynamic>> fetch(String id) =>
+          send('dualBlock', {'id': id});
+      final backup = await OfflineRecovery.exportOffline(
+          result['cert'], now, fetch,
+          previousRevision: 2);
+      await expectLater(
+          OfflineRecovery.exportOffline(result['cert'], now, fetch,
+              previousRevision: 3),
+          throwsA(anything));
+      File('$path.backup').writeAsStringSync(jsonEncode(backup));
+      final p = current.head['policy'];
+      final recipient = await OfflineRecovery.enroll(
+          p['scope'], p['factors'][1], password + '-next', usb, yes,
+          current: current.head);
+      File('$path.recipient').writeAsStringSync(jsonEncode(recipient));
+      final rekey = await current.rekeyDual(
+          p['factors'][0],
+          p['factors'][1],
+          recipient,
+          await OfflineRecovery.fingerprint(recipient),
+          (id) async => Uint8List.fromList([id == 'dart' ? 31 : 19]));
+      expect(rekey.upload['blocks'].length, 2);
+      final session = OwnerSession();
+      final rotate = await send(
+          'dualBegin', {'draft': rekey.upload, 'point': session.publicKey});
+      final commit = await send('dualCommit', {
+        'approval': await rekey.approve(key, rotate),
+        'proof': await session.proof(
+            current.head,
+            rotate,
+            {
+              ...expected,
+              'sessionKey': session.publicKey,
+              'payloadHash': await OfflineRecovery.fingerprint(rekey.next.head)
+            },
+            preparedNext: rekey.next.head)
+      });
+      final rotated = await rekey.committed(commit['change']);
+      expect(rotated.head['policy']['offline'], recipient);
+    }, timeout: const Timeout(Duration(seconds: 110)));
   test('Node canonical intent and sealed value open on the phone', () async {
     expect(canonicalJson([ticket['request']]), vector['review']);
     expect(await OwnerPhone.pin(local['policy'], s), local);

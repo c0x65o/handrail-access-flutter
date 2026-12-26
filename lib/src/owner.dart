@@ -62,8 +62,9 @@ void _signature3(String key, Uint8List message, String signature) {
 }
 
 void _policy3(Json p) {
+  final dual = p.containsKey('offline');
   _fields(p,
-      'v scope revision previous credentialVersion operations maxSeconds factors');
+      'v scope revision previous credentialVersion operations maxSeconds factors${dual ? " offline" : ""}');
   _check3(p['v'] is int && p['v'] == 3);
   final scope = p['scope'] as Json;
   _fields(scope, 'app tenant resource target audience targetKey updateKey');
@@ -106,6 +107,22 @@ void _policy3(Json p) {
       _check3(f['kind'] == 'fido');
       fidos++;
     }
+  }
+  if (dual) {
+    final r = p['offline'] as Json;
+    _check3(fs.length == 2 &&
+        fs[0]['kind'] == 'phone' &&
+        fs[1]['kind'] == 'fido' &&
+        r['id'] == fs[1]['id'] &&
+        r['sign'] == fs[1]['sign'] &&
+        p['revision'] == p['credentialVersion'] &&
+        p['maxSeconds'] == 60 &&
+        (p['revision'] != 1 || r['parent'] == 'genesis') &&
+        (canonicalJson(ops) == '["vault.manage"]' ||
+            (ops.length == 2 &&
+                ops[0] == 'vault.entry' &&
+                ops[1].startsWith('id.'))));
+    key(r['key']);
   }
   _check3(fs.isNotEmpty &&
       phones <= 1 &&
@@ -173,6 +190,9 @@ class OwnerPhone {
           String method, Uint8List input, String reason) async =>
       (await hardwareChannel.invokeMethod<Uint8List>(
           'owner3.$method', {..._args, 'input': input, 'reason': reason}))!;
+  Future<Uint8List> _agree(Json f, Uint8List point, String reason) =>
+      _hardware('agree', point, reason);
+
   Future<Json> _own(Json local) async {
     final p = _pin3(local), f = await enroll();
     _check3((p['factors'] as List)
@@ -188,12 +208,15 @@ class OwnerPhone {
 
   Future<Json> pair(Json trustedPin) async {
     final local = _snapshot(trustedPin), f = await _own(local);
+    if (local['policy'].containsKey('offline'))
+      await OfflineRecovery._recipient(
+          local['policy']['scope'], local['policy']['offline']);
     final bytes = _msg3('pair', local);
     _check3(await confirm(utf8.decode(bytes)));
     // Verify possession of the agreement key independently of signing.
     final k = _scalar3();
-    final shared = await _hardware(
-        'agree', (_curve.G * k)!.getEncoded(false), 'Verify new owner key');
+    final shared = await _agree(
+        f, (_curve.G * k)!.getEncoded(false), 'Verify new owner key');
     try {
       _check3(shared.length == 32 &&
           _integer(shared) == (_point3(f['wrap']) * k)!.x!.toBigInteger());
@@ -210,6 +233,20 @@ class OwnerPhone {
         q['credentialVersion'] == p['credentialVersion'] + 1 &&
         canonicalJson(p['scope']) == canonicalJson(q['scope']) &&
         next['sealHash'] != local['sealHash']);
+    _check3(p.containsKey('offline') == q.containsKey('offline'));
+    if (p.containsKey('offline')) {
+      final a = p['offline'], b = q['offline'];
+      await OfflineRecovery._recipient(q['scope'], b);
+      _check3(
+          canonicalJson(p['operations']) == canonicalJson(q['operations']) &&
+              (p['factors'] as List).any((f) => (q['factors'] as List)
+                  .any((g) => canonicalJson(f) == canonicalJson(g))));
+      if (canonicalJson(a) != canonicalJson(b)) {
+        _check3(b['parent'] == await _digest(local) &&
+            a['key'] != b['key'] &&
+            a['salt'] != b['salt']);
+      }
+    }
     for (final f in q['factors']) {
       for (final old in p['factors']) {
         if (canonicalJson(f) != canonicalJson(old)) {
@@ -280,6 +317,9 @@ class OwnerPhone {
         p['scope']['targetKey'], _msg3('commit', [r, committed]), c['ack']);
     await _proof(fs.singleWhere((f) => f['id'] == approval['id']),
         _msg3('approve', r), approval);
+    if (p.containsKey('offline'))
+      _check3((next['policy']['factors'] as List)
+          .any((f) => f['id'] == approval['id']));
     final added = (next['policy']['factors'] as List)
         .where((f) => !fs.any((old) => old['id'] == f['id']))
         .toList();
@@ -323,7 +363,24 @@ class OwnerPhone {
     _fields(r,
         'v scope revision policyHash sealHash credentialVersion nonce issued expires mode intent');
     final i = r['intent'] as Json;
-    _fields(i, 'operation payloadHash requester sessionKey seconds');
+    final scoped = p.containsKey('offline') && r['mode'] == 'execute';
+    if (p.containsKey('offline'))
+      await OfflineRecovery._recipient(p['scope'], p['offline']);
+    _fields(i,
+        'operation payloadHash requester sessionKey seconds${scoped ? " item version" : ""}');
+    if (scoped) {
+      _name3(i['item']);
+      _positive(i['version']);
+      _check3(p['operations'][0] == 'vault.manage' &&
+          _vaultActions.contains(i['operation']));
+      if (i['operation'] == 'vault.suspend') {
+        final hashes = await Future.wait(
+            (p['factors'] as List).map((f) => _digest(['suspend', f['id']])));
+        _check3(i['item'] == 'all' &&
+            i['version'] == p['revision'] &&
+            hashes.contains(i['payloadHash']));
+      }
+    }
     _name3(i['operation']);
     _name3(i['requester']);
     _positive(i['seconds'], p['maxSeconds']);
@@ -343,7 +400,7 @@ class OwnerPhone {
     _signature3(p['scope']['targetKey'], _msg3('challenge', r), t['signature']);
     if (next == null) {
       _check3(r['mode'] == 'execute' &&
-          (p['operations'] as List).contains(i['operation']));
+          (scoped || (p['operations'] as List).contains(i['operation'])));
     } else {
       await _successor(local, next);
       _check3(r['mode'] == 'rotate' &&
@@ -378,6 +435,8 @@ class OwnerPhone {
   static Future<Json> sealLocal(Json trustedPolicy, Uint8List plaintext) async {
     final p = _snapshot(trustedPolicy);
     _policy3(p);
+    if (p.containsKey('offline'))
+      await OfflineRecovery._recipient(p['scope'], p['offline']);
     _check3(plaintext.isNotEmpty && plaintext.length <= 48000);
     final h = await _digest(p), root = _random(32);
     try {
@@ -405,6 +464,8 @@ class OwnerPhone {
   static Future<Json> pin(Json trustedPolicy, Json sealed) async {
     final p = _snapshot(trustedPolicy), s = _snapshot(sealed);
     _policy3(p);
+    if (p.containsKey('offline'))
+      await OfflineRecovery._recipient(p['scope'], p['offline']);
     if (s.containsKey('catalog')) {
       _fields(s, 'policyHash wraps box catalog');
       _check3(canonicalJson(p['operations']) == '["vault.manage"]');
@@ -451,8 +512,8 @@ class OwnerPhone {
     live();
     final w = (s['wraps'] as List).singleWhere((x) => x['id'] == f['id']);
     final aad = _msg3('wrap', [s['policyHash'], f['id'], w['ephemeral']]);
-    final shared = await _hardware(
-        'agree', _binary3(w['ephemeral'], 65), 'Open reviewed owner item');
+    final shared = await _agree(
+        f, _binary3(w['ephemeral'], 65), 'Open reviewed owner item');
     final root = await _decrypt3(await _kek3(shared, aad), aad, w['box']);
     try {
       live();

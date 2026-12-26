@@ -1,3 +1,7 @@
+import {dual,password} from '../../handrail-access-node/test/support/dual.mjs';
+import {key} from '../../handrail-access-node/test/support/owner.mjs';
+import {anchor,readOffline,actionIntent} from '../../handrail-access-node/dist/v3/vault.js';
+import {validateRecipient} from '../../handrail-access-node/dist/v3/strict.js';
 import {setup,edit,itemPin,checkEdit,OwnerVault} from '../../handrail-access-node/dist/v3/vault.js';
 // Runs the Dart SDK against a real broker, with this process as the app backend.
 // Set ACCESS_TEST_FLUTTER to a flutter binary (and ACCESS_TEST_PG).
@@ -76,6 +80,32 @@ test("Flutter SDK against a live broker", { skip: !flutter || !process.env.ACCES
   calls.strictFresh=async({nonce})=>({signature:db.itemFreshness((await vault.current()).sealed,'dart',nonce)});
   writeFileSync(path+'.vault',JSON.stringify({...first,fingerprint:hash(first.head),draft,entry:itemPin(draft,'node')}));
   writeFileSync(path,JSON.stringify(v));
+  const c=await dual(t,relay);
+  const {usb}=c;
+  await c.vault.apply(edit(c.initial,'create','node',Buffer.from([19])),'owner',usb.usb,usb.f.id);
+  const current=await c.vault.current();
+  // Public deterministic authenticator fixture material, local test files only.
+  writeFileSync(path+'.dual',JSON.stringify({current,file:await c.vault.backup(0),
+    signing:usb.signing.d,online:usb.wrap.d,secret:key('left/offline').d}));
+  calls.dualBegin=async({draft,point})=>{
+    const ticket=await c.vault.begin(draft,'owner',point);
+    pending={ticket,head:draft.head};
+    return ticket;
+  };
+  calls.dualCommit=async({approval,proof})=>{
+    const {ticket,head}=pending;
+    const change=await c.vault.commit(ticket,approval,proof,head);
+    const snapshot=await c.vault.current();
+    if(head.policy.revision===3)c.phoneSnapshot=await c.vault.backup(2);
+    return {change,box:await relay.read(itemPin(snapshot,'dart').sealHash),cert:c.db.certificate()};
+  };
+  calls.dualBlock=({id})=>relay.readOffline(id);
+  calls.dualRead=async({nonce,point})=>{
+    const intent=actionIntent(await c.vault.current(),'dart','vault.read',hash(['read',nonce]),'owner',point,60);
+    pending={ticket:c.db.begin(intent),intent,nonce};
+    return pending.ticket;
+  };
+  calls.dualProof=({approval,proof})=>({signature:c.db.consumeRead(pending.ticket,approval,proof,pending.intent,pending.nonce)});
   const child = spawn(flutter, ["test", "--no-pub", "--reporter", "expanded"], {
     cwd: new URL("../", import.meta.url),
     env: { ...process.env, ACCESS_TEST_OWNER:path, ACCESS_TEST_BACKEND: "http://127.0.0.1:" + backend.address().port },
@@ -94,6 +124,15 @@ test("Flutter SDK against a live broker", { skip: !flutter || !process.env.ACCES
   assert.deepEqual(devices[0].usb.open(entry,devices[0].f.id,result.draft.items[0],
     n=>target.sign(message('current',[hash(entry),n]))),Buffer.from([27]));
   assert.deepEqual(await vault.open('dart',devices[0].usb,devices[0].f.id),Buffer.from([27]));
+  const fromFlutter=JSON.parse(readFileSync(path+'.backup'));
+  const head=(await c.vault.current()).head;
+  assert.deepEqual(fromFlutter.blocks,c.phoneSnapshot.blocks);
+  const {entries,created,format,...prior}=c.phoneSnapshot.manifest;
+  assert.deepEqual(readOffline(fromFlutter,anchor(head),'dart',password,usb.usb,prior),Buffer.from([31]));
+  assert.deepEqual(await c.vault.open('dart',usb.usb,usb.f.id,'owner'),Buffer.from([31]));
+  const recipient=validateRecipient(c.scope,JSON.parse(readFileSync(path+'.recipient')));
+  assert.equal(recipient.parent,prior.head);
+  assert.deepEqual(readOffline(await c.vault.backup(3),anchor(head),'dart',password+'-next',usb.usb),Buffer.from([31]));
   db.close();
   const out=JSON.parse(readFileSync(path+'.dart'));
   possession(v.local,[v.local.policy.factors[2]],[out.proof]);
