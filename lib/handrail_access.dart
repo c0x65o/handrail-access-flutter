@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'src/vault.dart' show AccessException, hardwareChannel;
 
 export 'src/vault.dart' hide canonicalJson, Json, hardwareChannel;
+export 'src/workstation.dart' show PinnedWorkstation;
 
 String _encode(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 Uint8List _decode(String data) => base64Url.decode(base64Url.normalize(data));

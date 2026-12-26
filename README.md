@@ -140,3 +140,17 @@ the independent target's `itemFreshness(sealed, id, nonce)`. Keep all plaintext
 on the device. Use opaque item IDs. For roster changes call `vault.rekey`
 with the complete new roster and a local open callback returning temporary
 buffers. Verify all new pair proofs. Losing every factor is unrecoverable.
+
+### Local workstation transport for dual.1
+
+Use `PinnedWorkstation(origin, certificate).post(id, token, body, timeout: deadline)`
+for private IPv4 HTTPS connections to an installed workstation. Scan the
+initial origin, base64url SHA-256 digest of the DER leaf certificate, round
+ID, and bearer directly from its private pairing display. Confirm the full
+enrollment and recovery fingerprints on both devices. Persist the digest
+and bearer with the verified binding in hardware-protected device storage.
+A later review code can change the LAN endpoint only with the original
+certificate pin and binding. Never import a replacement certificate from a
+review, server, or push. Keep an existing connection policy separate from
+this transport. On iOS supply a local network usage description. Tests use
+a temporary TLS listener on a private IPv4 interface and local OpenSSL.
